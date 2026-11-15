@@ -29,7 +29,7 @@ export const isWeeklyItem = (notes: string | null): boolean => {
 };
 
 export const isChoreItem = (notes: string | null): boolean => {
-  return !isComplaintItem(notes) && !isLeaveItem(notes) && !isWeeklyItem(notes);
+  return !isComplaintItem(notes) && !isLeaveItem(notes);
 };
 
 export const isUnapprovedItem = (notes: string | null): boolean => {

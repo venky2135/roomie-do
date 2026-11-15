@@ -26,6 +26,7 @@ import {
   isComplaintItem,
   isLeaveItem,
   isUnapprovedItem,
+  isWeeklyItem,
 } from '../../store/useFeedStore';
 import { COLORS, FONTS, SPACING, RADIUS } from '../../constants/theme';
 import AppIcon from '../../components/AppIcon';
@@ -605,7 +606,7 @@ export default function FeedScreen() {
         return feed.filter((item) => isUnapprovedItem(item.notes));
       case 'chores':
       default:
-        return feed.filter((item) => isChoreItem(item.notes));
+        return feed.filter((item) => isChoreItem(item.notes) || isWeeklyItem(item.notes));
     }
   }, [feed, activeFilter]);
 
