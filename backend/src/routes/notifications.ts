@@ -4,6 +4,7 @@ import { NotificationService } from '../services/notificationService';
 import { NotificationQueueService } from '../services/notificationQueueService';
 import { WeeklyResetService } from '../services/weeklyResetService';
 import { ZomatoNotificationService } from '../services/zomatoNotificationService';
+import { AiNotificationService, NotificationCopy } from '../services/aiNotificationService';
 import { supabase } from '../supabaseClient';
 
 const router = Router();
@@ -61,21 +62,30 @@ router.post('/notify-chore-logged', authMiddleware, async (req: AuthRequest, res
       return;
     }
 
+    const copy = await AiNotificationService.generateEventNotification({
+      type: 'chore_logged',
+      houseId: profile.house_id,
+      actorUserId: userId,
+      actorUsername: profile.username,
+      taskName,
+    });
+
     const result = await NotificationService.sendToHouse(
       profile.house_id,
       {
-        title: 'Chore Awaiting Approval 🧹',
-        body: `${profile.username} completed "${taskName}". Tap to review and approve!`,
+        title: copy.title,
+        body: copy.body,
         data: {
           type: 'task_pending_verification',
           logId: String(logId || ''),
           taskId: String(taskId || ''),
+          aiGenerated: String(copy.aiGenerated),
         },
       },
       userId
     );
 
-    res.json({ success: true, result });
+    res.json({ success: true, copy, result });
   } catch (err: any) {
     console.error('Failed to broadcast chore logged notification:', err);
     res.status(500).json({ error: err.message || 'Failed to broadcast chore notification' });
@@ -95,22 +105,32 @@ router.post('/notify-chore-approved', authMiddleware, async (req: AuthRequest, r
   try {
     const { data: approver } = await supabase
       .from('profiles')
-      .select('username')
+      .select('username, house_id')
       .eq('id', userId)
       .single();
 
     const approverName = approver?.username || 'A roommate';
 
+    const copy = await AiNotificationService.generateEventNotification({
+      type: 'chore_approved',
+      houseId: approver?.house_id,
+      workerUserId,
+      approverUsername: approverName,
+      taskName,
+      awardXp: Number(award) || 20,
+    });
+
     const result = await NotificationService.sendToUser(workerUserId, {
-      title: 'Chore Approved! 🎉',
-      body: `${approverName} approved your chore "${taskName}". +${award} XP awarded!`,
+      title: copy.title,
+      body: copy.body,
       data: {
         type: 'task_approved',
         logId: String(logId || ''),
+        aiGenerated: String(copy.aiGenerated),
       },
     });
 
-    res.json({ success: true, result });
+    res.json({ success: true, copy, result });
   } catch (err: any) {
     console.error('Failed to notify worker of chore approval:', err);
     res.status(500).json({ error: err.message || 'Failed to send approval notification' });
@@ -135,22 +155,30 @@ router.post('/notify-leave-requested', authMiddleware, async (req: AuthRequest, 
     }
 
     const durationText = duration ? `${duration} day(s)` : 'a few days';
-    const reasonText = reason ? ` ("${reason}")` : '';
+
+    const copy = await AiNotificationService.generateEventNotification({
+      type: 'leave_requested',
+      houseId: profile.house_id,
+      requesterUsername: profile.username,
+      durationText,
+      reason,
+    });
 
     const result = await NotificationService.sendToHouse(
       profile.house_id,
       {
-        title: '🏖️ Roomie Leave Request',
-        body: `${profile.username} requested ${durationText} off${reasonText}. Tap to review in Live Feed!`,
+        title: copy.title,
+        body: copy.body,
         data: {
           type: 'leave_requested',
           logId: String(logId || ''),
+          aiGenerated: String(copy.aiGenerated),
         },
       },
       userId
     );
 
-    res.json({ success: true, result });
+    res.json({ success: true, copy, result });
   } catch (err: any) {
     console.error('Failed to broadcast leave request notification:', err);
     res.status(500).json({ error: err.message || 'Failed to broadcast leave request' });
@@ -170,27 +198,32 @@ router.post('/notify-leave-approved', authMiddleware, async (req: AuthRequest, r
   try {
     const { data: approver } = await supabase
       .from('profiles')
-      .select('username')
+      .select('username, house_id')
       .eq('id', userId)
       .single();
 
     const approverName = approver?.username || 'A roommate';
 
-    const title = isFullyApproved ? '🎉 Leave Fully Approved!' : '👍 Leave Vote Received!';
-    const body = isFullyApproved
-      ? `Your ${duration ? duration + '-day ' : ''}leave is officially approved by the house! Enjoy your break! 🏖️`
-      : `${approverName} voted to approve your leave request. Almost there! 🙌`;
+    const copy = await AiNotificationService.generateEventNotification({
+      type: 'leave_approved',
+      houseId: approver?.house_id,
+      workerUserId,
+      approverUsername: approverName,
+      isFullyApproved: Boolean(isFullyApproved),
+      duration,
+    });
 
     const result = await NotificationService.sendToUser(workerUserId, {
-      title,
-      body,
+      title: copy.title,
+      body: copy.body,
       data: {
         type: 'leave_approved',
         logId: String(logId || ''),
+        aiGenerated: String(copy.aiGenerated),
       },
     });
 
-    res.json({ success: true, result });
+    res.json({ success: true, copy, result });
   } catch (err: any) {
     console.error('Failed to notify leave approval:', err);
     res.status(500).json({ error: err.message || 'Failed to send leave approval notification' });
@@ -214,20 +247,29 @@ router.post('/notify-complaint-raised', authMiddleware, async (req: AuthRequest,
       return;
     }
 
+    const copy = await AiNotificationService.generateEventNotification({
+      type: 'complaint_raised',
+      houseId: profile.house_id,
+      accusedUsername: accusedUsername || 'a roommate',
+      category: category || 'General',
+      title: title || category || 'House check-in',
+    });
+
     const result = await NotificationService.sendToHouse(
       profile.house_id,
       {
-        title: '🤫 Anonymous Complaint Raised',
-        body: `An anonymous complaint was raised against ${accusedUsername || 'a roommate'}: "${title || category}". Tap to review and vote!`,
+        title: copy.title,
+        body: copy.body,
         data: {
           type: 'anonymous_complaint_raised',
           logId: String(logId || ''),
+          aiGenerated: String(copy.aiGenerated),
         },
       },
       userId
     );
 
-    res.json({ success: true, result });
+    res.json({ success: true, copy, result });
   } catch (err: any) {
     console.error('Failed to broadcast complaint raised notification:', err);
     res.status(500).json({ error: err.message || 'Failed to broadcast complaint' });
@@ -251,20 +293,29 @@ router.post('/notify-complaint-upheld', authMiddleware, async (req: AuthRequest,
       return;
     }
 
+    const copy = await AiNotificationService.generateEventNotification({
+      type: 'complaint_upheld',
+      houseId: profile.house_id,
+      accusedUsername: accusedUsername || 'roommate',
+      title,
+      streakPenalty: Number(streakPenalty) || 25,
+    });
+
     const result = await NotificationService.sendToHouse(
       profile.house_id,
       {
-        title: '⚠️ Complaint Upheld: Penalty Applied!',
-        body: `Roommates voted to uphold the complaint against ${accusedUsername || 'roommate'}. -${streakPenalty} streaks & -${streakPenalty} XP penalty applied! 🔥`,
+        title: copy.title,
+        body: copy.body,
         data: {
           type: 'complaint_upheld',
           logId: String(logId || ''),
           accusedUserId: String(accusedUserId || ''),
+          aiGenerated: String(copy.aiGenerated),
         },
       }
     );
 
-    res.json({ success: true, result });
+    res.json({ success: true, copy, result });
   } catch (err: any) {
     console.error('Failed to notify complaint upheld:', err);
     res.status(500).json({ error: err.message || 'Failed to send complaint upheld notification' });
@@ -288,20 +339,29 @@ router.post('/notify-marketplace-created', authMiddleware, async (req: AuthReque
       return;
     }
 
+    const copy = await AiNotificationService.generateEventNotification({
+      type: 'marketplace_created',
+      houseId: profile.house_id,
+      creatorUsername: profile.username,
+      title,
+      bountyXp: Number(bountyXp) || 25,
+    });
+
     const result = await NotificationService.sendToHouse(
       profile.house_id,
       {
-        title: '💰 New Chore Bounty Live!',
-        body: `"${title}" is up for grabs for +${bountyXp} XP! Who's claiming it? ⚡`,
+        title: copy.title,
+        body: copy.body,
         data: {
           type: 'marketplace_created',
           taskId: String(taskId || ''),
+          aiGenerated: String(copy.aiGenerated),
         },
       },
       userId
     );
 
-    res.json({ success: true, result });
+    res.json({ success: true, copy, result });
   } catch (err: any) {
     console.error('Failed to broadcast marketplace creation notification:', err);
     res.status(500).json({ error: err.message || 'Failed to broadcast marketplace chore' });
@@ -316,25 +376,36 @@ router.post('/notify-marketplace-claimed', authMiddleware, async (req: AuthReque
   try {
     const { data: claimer } = await supabase
       .from('profiles')
-      .select('username')
+      .select('username, house_id')
       .eq('id', userId)
       .single();
 
     const claimerName = claimer?.username || 'A roommate';
+    let copy: NotificationCopy | null = null;
 
     // If creatorId is known and not the claimer, notify creator directly
     if (creatorId && creatorId !== userId) {
+      copy = await AiNotificationService.generateEventNotification({
+        type: 'marketplace_claimed',
+        houseId: claimer?.house_id,
+        claimerUsername: claimerName,
+        creatorUserId: creatorId,
+        title,
+        bountyXp: Number(bountyXp) || 25,
+      });
+
       await NotificationService.sendToUser(creatorId, {
-        title: '⚡ Bounty Claimed!',
-        body: `${claimerName} claimed your chore "${title}" for +${bountyXp} XP! 🎯`,
+        title: copy.title,
+        body: copy.body,
         data: {
           type: 'marketplace_claimed',
           taskId: String(taskId || ''),
+          aiGenerated: String(copy.aiGenerated),
         },
       });
     }
 
-    res.json({ success: true, message: 'Marketplace claim notification dispatched' });
+    res.json({ success: true, copy, message: 'Marketplace claim notification dispatched' });
   } catch (err: any) {
     console.error('Failed to notify marketplace claim:', err);
     res.status(500).json({ error: err.message || 'Failed to send claim notification' });
@@ -371,20 +442,106 @@ router.post('/zomato-nudge', authMiddleware, async (req: AuthRequest, res: Respo
   }
 });
 
-// POST /api/notifications/test — Send a test notification to the authenticated user
+// POST /api/notifications/test — Send a test notification (uses AI personalization when title/body omitted)
 router.post('/test', authMiddleware, async (req: AuthRequest, res: Response): Promise<void> => {
   const userId = req.userId!;
-  const { title = 'RoomieDo Test Notification', body = 'Firebase notifications are working perfectly!' } = req.body;
+  const { title, body, useAi = true } = req.body;
 
   try {
+    let finalTitle = title;
+    let finalBody = body;
+    let aiGenerated = false;
+
+    if (!finalTitle && !finalBody && useAi) {
+      const { data: profile } = await supabase
+        .from('profiles')
+        .select('house_id')
+        .eq('id', userId)
+        .maybeSingle();
+
+      if (profile?.house_id) {
+        const nudges = await AiNotificationService.generatePersonalizedHouseNudges({
+          houseId: profile.house_id,
+          slotName: 'Test AI Nudge',
+        });
+        const mine = nudges.find((n) => n.userId === userId) || nudges[0];
+        if (mine) {
+          finalTitle = mine.title;
+          finalBody = mine.body;
+          aiGenerated = mine.aiGenerated;
+        }
+      }
+    }
+
+    finalTitle = finalTitle || 'RoomieDo Test Notification';
+    finalBody = finalBody || 'Firebase notifications are working perfectly!';
+
     const result = await NotificationService.sendToUser(userId, {
-      title,
-      body,
-      data: { type: 'test', timestamp: new Date().toISOString() },
+      title: finalTitle,
+      body: finalBody,
+      data: {
+        type: 'test',
+        aiGenerated: String(aiGenerated),
+        timestamp: new Date().toISOString(),
+      },
     });
-    res.json({ success: true, result });
+    res.json({
+      success: true,
+      aiConfigured: AiNotificationService.isConfigured(),
+      aiGenerated,
+      notification: { title: finalTitle, body: finalBody },
+      result,
+    });
   } catch (err: any) {
     res.status(500).json({ error: err.message || 'Failed to send test notification' });
+  }
+});
+
+// POST /api/notifications/ai-preview — Preview personalized AI nudges for every member in the user's house
+router.post('/ai-preview', authMiddleware, async (req: AuthRequest, res: Response): Promise<void> => {
+  const userId = req.userId!;
+  const { slotName = 'Preview Check-In', sendToSelf = false } = req.body || {};
+
+  try {
+    const { data: profile } = await supabase
+      .from('profiles')
+      .select('house_id')
+      .eq('id', userId)
+      .maybeSingle();
+
+    if (!profile?.house_id) {
+      res.status(400).json({ error: 'User does not belong to a house' });
+      return;
+    }
+
+    const nudges = await AiNotificationService.generatePersonalizedHouseNudges({
+      houseId: profile.house_id,
+      slotName,
+    });
+
+    let pushResult: { successCount: number; failureCount: number } | null = null;
+    if (sendToSelf) {
+      const myNudge = nudges.find((n) => n.userId === userId) || nudges[0];
+      if (myNudge) {
+        pushResult = await NotificationService.sendToUser(userId, {
+          title: myNudge.title,
+          body: myNudge.body,
+          data: {
+            type: 'zomato_nudge',
+            aiGenerated: String(myNudge.aiGenerated),
+          },
+        });
+      }
+    }
+
+    res.json({
+      success: true,
+      aiConfigured: AiNotificationService.isConfigured(),
+      nudges,
+      pushResult,
+    });
+  } catch (err: any) {
+    res.status(500).json({ error: err.message || 'Failed to preview AI notifications' });
   }
 });
 

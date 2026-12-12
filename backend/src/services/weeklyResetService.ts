@@ -1,5 +1,6 @@
 import { supabase } from '../supabaseClient';
 import { NotificationQueueService } from './notificationQueueService';
+import { AiNotificationService } from './aiNotificationService';
 
 export interface WeeklyScoreMember {
   id: string;
@@ -324,17 +325,29 @@ export class WeeklyResetService {
       { onConflict: 'house_id, week_key' }
     );
 
-    // 9. Queue and send push notification to all housemates
-    const notifTitle = '🏆 Sunday Awards Ceremony is Live!';
-    const notifBody = `👑 Winner: @${winner.username} (${stakes.bounty}) | 🧽 Loser: @${loser.username} (${stakes.penalty})`;
+    // 9. Queue and send AI-personalized Sunday Awards push notification to all housemates
+    const ceremonyCopy = await AiNotificationService.generateEventNotification({
+      type: 'sunday_ceremony',
+      houseId,
+      winnerUsername: winner.username,
+      winnerCredits: winner.credits,
+      winnerChores: winner.choresCount,
+      bounty: stakes.bounty,
+      loserUsername: loser.username,
+      loserCredits: loser.credits,
+      loserChores: loser.choresCount,
+      penalty: stakes.penalty,
+      totalHouseChores: validLogs.length,
+    });
 
     await NotificationQueueService.enqueue({
       houseId,
-      title: notifTitle,
-      body: notifBody,
+      title: ceremonyCopy.title,
+      body: ceremonyCopy.body,
       data: {
         type: 'weekly_announcement',
         weekKey,
+        aiGenerated: String(ceremonyCopy.aiGenerated),
       },
     });
 

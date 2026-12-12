@@ -98,6 +98,8 @@ EXPO_PUBLIC_API_URL=https://your-app.onrender.com
 SUPABASE_URL=https://xxxx.supabase.co
 SUPABASE_SERVICE_ROLE_KEY=your_service_role_key
 PORT=3000
+GEMINI_API_KEY=your_gemini_api_key
+GEMINI_MODEL=gemini-3.5-flash-lite
 ```
 
 ---

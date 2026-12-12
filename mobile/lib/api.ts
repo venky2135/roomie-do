@@ -1,15 +1,15 @@
-import axios from 'axios';
+import axios, { InternalAxiosRequestConfig } from 'axios';
 import { supabase } from './supabase';
 
-const BASE_URL = process.env.EXPO_PUBLIC_API_URL!;
+const BASE_URL = process.env.EXPO_PUBLIC_API_URL || '';
 
 const api = axios.create({ baseURL: BASE_URL });
 
 // Attach Supabase JWT to every request
-api.interceptors.request.use(async (config) => {
+api.interceptors.request.use(async (config: InternalAxiosRequestConfig) => {
   const { data } = await supabase.auth.getSession();
   const token = data.session?.access_token;
-  if (token) {
+  if (token && config.headers) {
     config.headers.Authorization = `Bearer ${token}`;
   }
   return config;
@@ -140,6 +140,9 @@ export const notifyMarketplaceClaimed = (payload: {
 
 export const triggerZomatoNudge = (houseOnly = true) =>
   api.post('/api/notifications/zomato-nudge', { houseOnly });
+
+export const previewAiNotifications = (slotName?: string, sendToSelf = false) =>
+  api.post('/api/notifications/ai-preview', { slotName, sendToSelf });
 
 export const triggerCatchup = () =>
   api.get('/api/notifications/catchup');

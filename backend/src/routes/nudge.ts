@@ -2,6 +2,7 @@ import { Router, Response } from 'express';
 import { authMiddleware, AuthRequest } from '../middleware/authMiddleware';
 import { supabase } from '../supabaseClient';
 import { NotificationService } from '../services/notificationService';
+import { AiNotificationService } from '../services/aiNotificationService';
 
 const router = Router();
 
@@ -24,7 +25,7 @@ router.post('/', authMiddleware, async (req: AuthRequest, res: Response): Promis
 
   const { data: toProfile } = await supabase
     .from('profiles')
-    .select('house_id')
+    .select('house_id, username')
     .eq('id', toUserId)
     .single();
 
@@ -40,16 +41,28 @@ router.post('/', authMiddleware, async (req: AuthRequest, res: Response): Promis
     sent_at: new Date().toISOString(),
   });
 
-  // Send FCM Push notification asynchronously
-  NotificationService.sendToUser(toUserId, {
-    title: 'Roomie Nudge! 👋',
-    body: `${fromProfile.username} gave you a gentle nudge!`,
-    data: {
-      type: 'nudge',
+  // Generate personalized AI peer nudge & dispatch FCM Push notification asynchronously
+  (async () => {
+    const copy = await AiNotificationService.generateEventNotification({
+      type: 'peer_nudge',
+      houseId: fromProfile.house_id,
       fromUserId,
       fromUsername: fromProfile.username,
-    },
-  }).catch((err) => {
+      toUserId,
+      toUsername: toProfile.username || 'roomie',
+    });
+
+    await NotificationService.sendToUser(toUserId, {
+      title: copy.title,
+      body: copy.body,
+      data: {
+        type: 'nudge',
+        fromUserId,
+        fromUsername: fromProfile.username,
+        aiGenerated: String(copy.aiGenerated),
+      },
+    });
+  })().catch((err) => {
     console.error('Failed to dispatch nudge push notification:', err);
   });
 

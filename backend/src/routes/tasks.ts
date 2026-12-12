@@ -4,6 +4,7 @@ import { supabase } from '../supabaseClient';
 import { calculateCredits } from '../services/creditService';
 import { checkAndAwardBadges } from '../services/badgeService';
 import { NotificationService } from '../services/notificationService';
+import { AiNotificationService } from '../services/aiNotificationService';
 
 const router = Router();
 
@@ -70,20 +71,33 @@ router.post('/log', authMiddleware, async (req: AuthRequest, res: Response): Pro
     return;
   }
 
-  // Notify housemates about the logged chore
-  NotificationService.sendToHouse(
-    task.house_id,
-    {
-      title: 'Chore Awaiting Approval 🧹',
-      body: `${profile?.username || 'A roommate'} finished "${task.name}". Tap to review and approve!`,
-      data: {
-        type: 'task_pending_verification',
-        logId: log.id,
-        taskId: task.id,
+  // Notify housemates about the logged chore with AI-personalized copy asynchronously
+  (async () => {
+    const copy = await AiNotificationService.generateEventNotification({
+      type: 'chore_logged',
+      houseId: task.house_id,
+      actorUserId: userId,
+      actorUsername: profile?.username || 'A roommate',
+      taskName: task.name,
+      potentialXp: creditsAwarded,
+      hasPhoto: Boolean(photoUrl),
+    });
+
+    await NotificationService.sendToHouse(
+      task.house_id,
+      {
+        title: copy.title,
+        body: copy.body,
+        data: {
+          type: 'task_pending_verification',
+          logId: log.id,
+          taskId: task.id,
+          aiGenerated: String(copy.aiGenerated),
+        },
       },
-    },
-    userId
-  ).catch((err) => console.error('Failed to dispatch chore push notification:', err));
+      userId
+    );
+  })().catch((err) => console.error('Failed to dispatch chore push notification:', err));
 
   res.json({
     success: true,
@@ -173,15 +187,34 @@ router.post('/verify/:logId', authMiddleware, async (req: AuthRequest, res: Resp
   // Check badges for creator
   const newBadges = await checkAndAwardBadges(log.user_id, creator.house_id);
 
-  // Notify creator that chore was approved
-  NotificationService.sendToUser(log.user_id, {
-    title: 'Chore Approved! 🎉',
-    body: `${approver.username} approved your chore. +${award} XP awarded!`,
-    data: {
-      type: 'task_approved',
-      logId: String(logId),
-    },
-  }).catch((err) => console.error('Failed to notify creator of approval:', err));
+  // Fetch task name for richer AI notification
+  const { data: taskTemplate } = await supabase
+    .from('task_templates')
+    .select('name')
+    .eq('id', log.task_id)
+    .maybeSingle();
+
+  // Notify creator that chore was approved with AI-personalized copy asynchronously
+  (async () => {
+    const copy = await AiNotificationService.generateEventNotification({
+      type: 'chore_approved',
+      houseId: creator.house_id,
+      workerUserId: log.user_id,
+      approverUsername: approver.username,
+      taskName: taskTemplate?.name || 'chore',
+      awardXp: award,
+    });
+
+    await NotificationService.sendToUser(log.user_id, {
+      title: copy.title,
+      body: copy.body,
+      data: {
+        type: 'task_approved',
+        logId: String(logId),
+        aiGenerated: String(copy.aiGenerated),
+      },
+    });
+  })().catch((err) => console.error('Failed to notify creator of approval:', err));
 
   res.json({
     success: true,

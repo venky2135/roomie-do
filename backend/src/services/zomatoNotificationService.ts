@@ -1,5 +1,5 @@
-import { NotificationService } from './notificationService';
 import { NotificationQueueService } from './notificationQueueService';
+import { AiNotificationService } from './aiNotificationService';
 import { supabase } from '../supabaseClient';
 
 export interface ZomatoMessage {
@@ -117,26 +117,34 @@ export class ZomatoNotificationService {
 
   /**
    * Check and send pending daily promotional nudge across all houses if missed due to Render sleep.
-   * If excludeUserId is provided (e.g. user who just woke up the app), don't send the nudge to that active user.
+   * Generates individualized AI Zomato-style nudges per roommate (skipping active user & roommates on approved leave).
    */
-  static async checkAndRunPendingDailyNudge(excludeUserId?: string): Promise<{ sent: boolean; reason?: string }> {
+  static async checkAndRunPendingDailyNudge(
+    excludeUserId?: string
+  ): Promise<{ sent: boolean; housesNotified: number; usersNotified: number; reason?: string }> {
     if (this.isCheckingNudge) {
-      return { sent: false, reason: 'Already in progress' };
+      return { sent: false, housesNotified: 0, usersNotified: 0, reason: 'Already in progress' };
     }
 
     this.isCheckingNudge = true;
     try {
       const slot = this.getCurrentSlot();
       if (!slot) {
-        return { sent: false, reason: 'Quiet hours (11 PM - 9 AM IST)' };
+        return {
+          sent: false,
+          housesNotified: 0,
+          usersNotified: 0,
+          reason: 'Quiet hours (11 PM - 9 AM IST)',
+        };
       }
 
       const { data: houses } = await supabase.from('houses').select('id, name');
       if (!houses || houses.length === 0) {
-        return { sent: false, reason: 'No houses found' };
+        return { sent: false, housesNotified: 0, usersNotified: 0, reason: 'No houses found' };
       }
 
-      let anySent = false;
+      let housesNotified = 0;
+      let usersNotified = 0;
 
       for (const house of houses) {
         // 1. Check if a nudge was already sent for this exact slot
@@ -166,62 +174,121 @@ export class ZomatoNotificationService {
           continue; // Sent within last 3 hours
         }
 
-        // 3. Pick random message and enqueue via NotificationQueueService (persistent & sleep-resilient)
-        const message = this.getRandomMessage();
-        console.log(`[ZomatoPush] Delivering ${slot.slotName} to house "${house.name}": "${message.title}"`);
-
-        const dataPayload: Record<string, string> = {
-          type: 'zomato_nudge',
-          slotKey: slot.slotKey,
-        };
-        if (excludeUserId) {
-          dataPayload.excludeUserId = excludeUserId;
-        }
-
-        await NotificationQueueService.enqueue({
+        // 3. Generate per-user AI personalized nudges for this house (1 batched Gemini call per house)
+        const personalizedNudges = await AiNotificationService.generatePersonalizedHouseNudges({
           houseId: house.id,
-          title: message.title,
-          body: message.body,
-          data: dataPayload,
+          slotName: slot.slotName,
+          excludeUserIds: excludeUserId ? [excludeUserId] : [],
         });
 
-        anySent = true;
+        if (personalizedNudges.length === 0) {
+          continue; // No eligible recipients (e.g. everyone on leave or single excluded user)
+        }
+
+        for (const nudge of personalizedNudges) {
+          console.log(
+            `[ZomatoPush][${nudge.aiGenerated ? 'AI' : 'SmartFallback'}] Delivering ${slot.slotName} to @${nudge.username} in "${house.name}": "${nudge.title}"`
+          );
+
+          await NotificationQueueService.enqueue({
+            houseId: house.id,
+            userId: nudge.userId,
+            title: nudge.title,
+            body: nudge.body,
+            data: {
+              type: 'zomato_nudge',
+              slotKey: slot.slotKey,
+              aiGenerated: String(nudge.aiGenerated),
+            },
+          });
+
+          usersNotified++;
+        }
+
+        housesNotified++;
       }
 
-      return { sent: anySent };
+      return { sent: housesNotified > 0, housesNotified, usersNotified };
     } catch (err: any) {
       console.error('[ZomatoPush] Error checking daily nudge:', err);
-      return { sent: false, reason: err.message };
+      return { sent: false, housesNotified: 0, usersNotified: 0, reason: err.message };
     } finally {
       this.isCheckingNudge = false;
     }
   }
 
   /**
-   * Broadcast a random Zomato-style nudge to all active houses.
+   * Broadcast personalized Zomato-style nudges to all active houses.
    */
   static async broadcastRandomNudgeToAll(): Promise<{ housesNotified: number; totalSent: number }> {
     const res = await this.checkAndRunPendingDailyNudge();
-    return { housesNotified: res.sent ? 1 : 0, totalSent: res.sent ? 1 : 0 };
+    return { housesNotified: res.housesNotified, totalSent: res.usersNotified };
   }
 
   /**
-   * Send a random Zomato-style nudge to a specific house.
+   * Send personalized Zomato-style AI nudges to a specific house (or a custom message if supplied).
    */
   static async sendNudgeToHouse(houseId: string, customMessage?: ZomatoMessage) {
-    const message = customMessage || this.getRandomMessage();
     const slot = this.getCurrentSlot();
     const slotKey = slot ? slot.slotKey : `manual-${new Date().toISOString().slice(0, 10)}`;
+    const slotName = slot ? slot.slotName : 'Roomie Check-In';
 
-    return NotificationQueueService.enqueue({
+    if (customMessage) {
+      return NotificationQueueService.enqueue({
+        houseId,
+        title: customMessage.title,
+        body: customMessage.body,
+        data: {
+          type: 'zomato_nudge',
+          slotKey,
+        },
+      });
+    }
+
+    const personalizedNudges = await AiNotificationService.generatePersonalizedHouseNudges({
       houseId,
-      title: message.title,
-      body: message.body,
-      data: {
-        type: 'zomato_nudge',
-        slotKey,
-      },
+      slotName,
     });
+
+    if (personalizedNudges.length === 0) {
+      const fallbackMsg = this.getRandomMessage();
+      return NotificationQueueService.enqueue({
+        houseId,
+        title: fallbackMsg.title,
+        body: fallbackMsg.body,
+        data: {
+          type: 'zomato_nudge',
+          slotKey,
+        },
+      });
+    }
+
+    const queuedIds: (string | null)[] = [];
+    for (const nudge of personalizedNudges) {
+      const id = await NotificationQueueService.enqueue({
+        houseId,
+        userId: nudge.userId,
+        title: nudge.title,
+        body: nudge.body,
+        data: {
+          type: 'zomato_nudge',
+          slotKey,
+          aiGenerated: String(nudge.aiGenerated),
+        },
+      });
+      queuedIds.push(id);
+    }
+
+    return {
+      queuedCount: queuedIds.filter(Boolean).length,
+      nudges: personalizedNudges.map((n) => ({
+        userId: n.userId,
+        username: n.username,
+        title: n.title,
+        body: n.body,
+        aiGenerated: n.aiGenerated,
+      })),
+    };
   }
 }
 
