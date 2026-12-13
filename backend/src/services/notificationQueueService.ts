@@ -11,6 +11,8 @@ export interface EnqueueNotificationParams {
 }
 
 export class NotificationQueueService {
+  private static isFlushing = false;
+  private static needsAnotherFlush = false;
   /**
    * Enqueue a notification to the database.
    * If scheduled for right now, it will attempt an immediate flush.
@@ -67,6 +69,32 @@ export class NotificationQueueService {
    * Called on server startup, periodic cron, and whenever a client wakes the server.
    */
   static async flushQueue(): Promise<{ processed: number; sent: number; failed: number }> {
+    if (this.isFlushing) {
+      this.needsAnotherFlush = true;
+      return { processed: 0, sent: 0, failed: 0 };
+    }
+
+    this.isFlushing = true;
+    try {
+      let totalProcessed = 0;
+      let totalSent = 0;
+      let totalFailed = 0;
+
+      do {
+        this.needsAnotherFlush = false;
+        const pass = await this.flushQueueOnce();
+        totalProcessed += pass.processed;
+        totalSent += pass.sent;
+        totalFailed += pass.failed;
+      } while (this.needsAnotherFlush);
+
+      return { processed: totalProcessed, sent: totalSent, failed: totalFailed };
+    } finally {
+      this.isFlushing = false;
+    }
+  }
+
+  private static async flushQueueOnce(): Promise<{ processed: number; sent: number; failed: number }> {
     const nowIso = new Date().toISOString();
 
     const { data: pending, error } = await supabase

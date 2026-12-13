@@ -571,10 +571,18 @@ router.get('/catchup', async (req, res: Response): Promise<void> => {
     // Daily promotional nudge catch-up: delivers missed nudges, excluding active user
     const nudgeResult = await ZomatoNotificationService.checkAndRunPendingDailyNudge(activeUserId);
 
+    // Ensure any newly enqueued Sunday or Zomato notifications are flushed before responding
+    const postFlush = await NotificationQueueService.flushQueue();
+    const combinedQueue = {
+      processed: queueResult.processed + postFlush.processed,
+      sent: queueResult.sent + postFlush.sent,
+      failed: queueResult.failed + postFlush.failed,
+    };
+
     res.json({
       success: true,
       message: 'Catch-up executed successfully',
-      queue: queueResult,
+      queue: combinedQueue,
       weeklyResetChecked: weeklyRan,
       nudgeChecked: nudgeResult,
     });
